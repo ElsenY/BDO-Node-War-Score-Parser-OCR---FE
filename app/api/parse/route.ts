@@ -4,34 +4,38 @@ import { getParserPath } from "@/lib/parser-endpoint";
 
 const MAX_UPLOAD_BYTES = 15 * 1024 * 1024;
 
-function problem(status: number, title: string, detail: string) {
+function problem(status: number, error: string, requestId: string) {
   return Response.json(
-    { type: "about:blank", title, status, detail },
-    { status, headers: { "Cache-Control": "private, no-store" } },
+    { error },
+    {
+      status,
+      headers: {
+        "Cache-Control": "private, no-store",
+        "X-Request-ID": requestId,
+      },
+    },
   );
 }
 
 export async function POST(request: Request) {
+  const requestId = request.headers.get("x-request-id") || crypto.randomUUID();
   let incoming: FormData;
   try {
     incoming = await request.formData();
   } catch {
-    return problem(400, "Invalid upload", "The request must be multipart form data.");
+    return problem(400, "multipart form field \"image\" is required", requestId);
   }
 
   const image = incoming.get("image");
   if (!(image instanceof File)) {
-    return problem(400, "Image is required", "Choose a scoreboard screenshot to continue.");
+    return problem(400, "multipart form field \"image\" is required", requestId);
   }
   if (image.size > MAX_UPLOAD_BYTES) {
-    return problem(413, "Image too large", "The uploaded image exceeds the 15 MB limit.");
+    return problem(413, "image exceeds the 15 MB upload limit", requestId);
   }
 
   const outbound = new FormData();
   outbound.append("image", image, image.name);
-  outbound.append("output", String(incoming.get("output") || "both"));
-  const layoutHint = incoming.get("layout_hint");
-  if (layoutHint) outbound.append("layout_hint", String(layoutHint));
 
   const headers = new Headers();
   let authenticated = false;
@@ -46,8 +50,7 @@ export async function POST(request: Request) {
       }
     }
   }
-  const requestId = request.headers.get("x-request-id");
-  if (requestId) headers.set("X-Request-ID", requestId);
+  headers.set("X-Request-ID", requestId);
 
   const apiBase = (process.env.NODEWAR_API_URL || "http://127.0.0.1:8081").replace(/\/$/, "");
   const parserPath = getParserPath(authenticated);
@@ -58,8 +61,9 @@ export async function POST(request: Request) {
       const value = upstream.headers.get(name);
       if (value) responseHeaders.set(name, value);
     }
+    if (!responseHeaders.has("X-Request-ID")) responseHeaders.set("X-Request-ID", requestId);
     return new Response(upstream.body, { status: upstream.status, headers: responseHeaders });
   } catch {
-    return problem(502, "Parser unavailable", "The Node War parser could not be reached. Check the backend URL and service status.");
+    return problem(502, "The Node War parser could not be reached. Check the backend URL and service status.", requestId);
   }
 }

@@ -29,9 +29,12 @@ test("server-renders the Node War upload workspace", async () => {
 });
 
 test("keeps auth optional and uses cookie-backed Supabase SSR", async () => {
-  const [page, route, browserClient, serverClient, requestProxy, layout, packageJson] = await Promise.all([
+  const [page, route, listRoute, readRoute, nodeWarApi, browserClient, serverClient, requestProxy, layout, packageJson] = await Promise.all([
     readFile(new URL("../app/page.tsx", import.meta.url), "utf8"),
     readFile(new URL("../app/api/parse/route.ts", import.meta.url), "utf8"),
+    readFile(new URL("../app/api/node-wars/route.ts", import.meta.url), "utf8"),
+    readFile(new URL("../app/api/node-wars/[...path]/route.ts", import.meta.url), "utf8"),
+    readFile(new URL("../lib/node-war-api.ts", import.meta.url), "utf8"),
     readFile(new URL("../lib/supabase/client.ts", import.meta.url), "utf8"),
     readFile(new URL("../lib/supabase/server.ts", import.meta.url), "utf8"),
     readFile(new URL("../lib/supabase/proxy.ts", import.meta.url), "utf8"),
@@ -42,6 +45,17 @@ test("keeps auth optional and uses cookie-backed Supabase SSR", async () => {
   assert.match(page, /signInWithPassword/);
   assert.match(page, /credentials: "same-origin"/);
   assert.match(page, /Continue as guest/);
+  assert.match(page, /isSavedNodeWarResult/);
+  assert.match(page, /payload\.error/);
+  assert.match(page, /image\/bmp/);
+  assert.match(page, /image\/tiff/);
+  assert.match(page, /api\/node-wars\/jobs/);
+  assert.match(page, /isSavedNodeWarScores/);
+  assert.match(page, /Saved wars/);
+  assert.match(page, /isNodeWarList/);
+  assert.match(page, /getClipboardImage/);
+  assert.match(page, /addEventListener\("paste"/);
+  assert.match(page, /Pasted from clipboard/);
   assert.doesNotMatch(page, /localStorage/);
   assert.match(browserClient, /createBrowserClient/);
   assert.match(serverClient, /createServerClient/);
@@ -51,6 +65,11 @@ test("keeps auth optional and uses cookie-backed Supabase SSR", async () => {
   assert.match(route, /session\.access_token/);
   assert.match(route, /NODEWAR_API_URL/);
   assert.match(route, /getParserPath\(authenticated\)/);
+  assert.match(listRoute, /proxyNodeWarGet\(request\)/);
+  assert.match(readRoute, /proxyNodeWarGet/);
+  assert.match(nodeWarApi, /getClaims/);
+  assert.match(nodeWarApi, /session\.access_token/);
+  assert.match(nodeWarApi, /\/v1\/node-wars/);
   assert.match(packageJson, /"@supabase\/ssr"/);
   assert.match(packageJson, /"@supabase\/supabase-js"/);
   assert.match(layout, /Node War Ledger/);
