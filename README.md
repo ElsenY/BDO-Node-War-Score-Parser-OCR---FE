@@ -39,7 +39,7 @@ The parser accepts PNG, JPEG, WebP, BMP, and TIFF files up to 15 MB with minimum
 
 Anonymous parse responses contain the complete OCR result. The score table uses the backend's `columns` list and object-based `rows`; `family_name` is placed first and the internal `y` coordinate is excluded from the table and CSV export. Legacy positional rows remain supported.
 
-Authenticated `/v1/node-wars` uploads return a `202 Accepted` import job. The frontend polls the authenticated job-status endpoint until OCR and persistence complete, then requests `/v1/node-wars/:node_war_id` through its server-side proxy. The completed view displays the saved player scores and offers a CSV export. Queued, processing, completed, and failed job states are handled explicitly.
+Authenticated `/v1/node-wars` uploads return a `202 Accepted` import job immediately. The frontend displays the queued job confirmation without waiting for OCR or persistence. Users can continue uploading or open **Saved wars** and refresh the list once background processing finishes. Saved records still open through `/v1/node-wars/:node_war_id` with full player scores and CSV export.
 
 Signed-in users can open **Saved wars** from the account header. The frontend requests `GET /v1/node-wars` through the same authenticated proxy, shows the account's complete import history, and loads a selected record through the saved-score detail endpoint.
 

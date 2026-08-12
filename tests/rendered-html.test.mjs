@@ -49,7 +49,8 @@ test("keeps auth optional and uses cookie-backed Supabase SSR", async () => {
   assert.match(page, /payload\.error/);
   assert.match(page, /image\/bmp/);
   assert.match(page, /image\/tiff/);
-  assert.match(page, /api\/node-wars\/jobs/);
+  assert.match(page, /Node War import queued/);
+  assert.doesNotMatch(page, /waitForNextPoll/);
   assert.match(page, /isSavedNodeWarScores/);
   assert.match(page, /Saved wars/);
   assert.match(page, /isNodeWarList/);

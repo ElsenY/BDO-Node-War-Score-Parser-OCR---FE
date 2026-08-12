@@ -157,6 +157,12 @@ tbody tr:hover td { background: #f6faf7; }
 .empty-result { color: var(--muted); text-align: center; font-size: 11px; margin: 16px 0 0; }
 .result-warning { color: #88551f; background: #fbf1df; padding: 10px 13px; font-size: 10px; border-radius: 10px; margin: 14px 0 0; }
 .saved-result-section { border-color: #cbded3; }
+.queued-result-section { border-color: #cbded3; }
+.queued-heading p { max-width: 620px; line-height: 1.5; }
+.job-status-badge { display: inline-flex; align-items: center; gap: 8px; min-height: 25px; padding: 0 11px; border-radius: 999px; background: #e4f0ec; color: var(--teal); font-size: 9px; font-weight: 850; letter-spacing: .09em; text-transform: uppercase; }
+.job-status-badge span { width: 7px; height: 7px; border-radius: 50%; background: var(--teal); box-shadow: 0 0 0 4px rgba(11,111,105,.11); }
+.queued-history-button { border: 0; cursor: pointer; }
+.job-id { max-width: 340px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .saved-actions { display: flex; align-items: center; justify-content: flex-end; gap: 10px; flex-wrap: wrap; }
 .review-badge { display: inline-flex; align-items: center; min-height: 34px; padding: 0 14px; border-radius: 999px; font-size: 9px; font-weight: 850; letter-spacing: .08em; text-transform: uppercase; white-space: nowrap; }
 .review-badge.ready { background: #dff2e5; color: #267143; }

@@ -80,20 +80,6 @@ function apiError(payload: Record<string, unknown>, response: Response, fallback
   return new Error(requestId ? `${message} (Request ID: ${requestId})` : message);
 }
 
-function waitForNextPoll(signal: AbortSignal) {
-  return new Promise<void>((resolve, reject) => {
-    const onAbort = () => {
-      window.clearTimeout(timer);
-      reject(new DOMException("The import was cancelled.", "AbortError"));
-    };
-    const timer = window.setTimeout(() => {
-      signal.removeEventListener("abort", onAbort);
-      resolve();
-    }, 2000);
-    signal.addEventListener("abort", onAbort, { once: true });
-  });
-}
-
 export default function Home() {
   const inputRef = useRef<HTMLInputElement>(null);
   const parseAbortRef = useRef<AbortController | null>(null);
@@ -316,46 +302,6 @@ export default function Home() {
         setResult(null);
       } else if (acceptedJob) {
         setImportJob(acceptedJob);
-        let completedJob: ImportJob | null = null;
-        for (let attempt = 0; attempt < 180; attempt += 1) {
-          await waitForNextPoll(controller.signal);
-          const jobResponse = await fetch(`/api/node-wars/jobs/${encodeURIComponent(acceptedJob.job_id)}`, {
-            credentials: "same-origin",
-            cache: "no-store",
-            signal: controller.signal,
-          });
-          const jobPayload = (await jobResponse.json().catch(() => ({}))) as Record<string, unknown>;
-          if (!jobResponse.ok) throw apiError(jobPayload, jobResponse, "The import status could not be read.");
-          if (!isImportJob(jobPayload)) throw new Error("The import status returned an unexpected response format.");
-          setImportJob(jobPayload);
-          setProgress((current) => Math.min(Math.max(current, jobPayload.status === "processing" ? 55 : 30), 94));
-          if (jobPayload.status === "failed") {
-            throw apiError(
-              { error: jobPayload.error?.message || "The Node War import failed." },
-              jobResponse,
-              "The Node War import failed.",
-            );
-          }
-          if (jobPayload.status === "completed") {
-            completedJob = jobPayload;
-            break;
-          }
-        }
-        if (!completedJob?.result) throw new Error("The Node War import did not finish in time.");
-        setSavedResult(completedJob.result);
-
-        const scoresResponse = await fetch(`/api/node-wars/${encodeURIComponent(completedJob.result.id)}`, {
-          credentials: "same-origin",
-          cache: "no-store",
-          signal: controller.signal,
-        });
-        const scoresPayload = (await scoresResponse.json().catch(() => ({}))) as Record<string, unknown>;
-        if (!scoresResponse.ok) throw apiError(scoresPayload, scoresResponse, "The saved scoreboard could not be loaded.");
-        if (!isSavedNodeWarScores(scoresPayload)) throw new Error("The saved scoreboard returned an unexpected response format.");
-        setSavedScores(scoresPayload);
-        setCsvUrl(URL.createObjectURL(new Blob([
-          resultToCsv({ columns: SAVED_PLAYER_COLUMNS, rows: scoresPayload.players }),
-        ], { type: "text/csv;charset=utf-8" })));
       }
       setProgress(100);
     } catch (error) {
@@ -508,9 +454,9 @@ export default function Home() {
         <div className="hero-copy">
           <div className="eyebrow"><span /> Built for Black Desert guilds</div>
           <h1>From screenshot<br />to <em>score sheet.</em></h1>
-          <p className="hero-description">Drop in your Node War results. We’ll read every player row and hand back a clean, ready-to-use CSV.</p>
-          <div className="trust-row"><span><b>01</b> Upload</span><i /><span><b>02</b> Parse</span><i /><span><b>03</b> Export</span></div>
-          <p className="privacy-note"><span aria-hidden="true">◇</span> Screenshots are processed for your request and are not stored here.</p>
+          <p className="hero-description">Drop in your Node War results. Guests receive the parsed scoreboard directly; signed-in imports are queued and saved in the background.</p>
+          <div className="trust-row"><span><b>01</b> Upload</span><i /><span><b>02</b> Parse</span><i /><span><b>03</b> {session ? "Save" : "Export"}</span></div>
+          <p className="privacy-note"><span aria-hidden="true">◇</span> {session ? "Authenticated imports are saved to your account." : "Guest screenshots are parsed without saving a Node War."}</p>
         </div>
 
         <div className="upload-panel">
@@ -542,7 +488,7 @@ export default function Home() {
           {fileError && <p className="inline-error" role="alert">{fileError}</p>}
           {parseError && <p className="inline-error" role="alert">{parseError}</p>}
           {isParsing && <div className="parse-progress" role="status" aria-live="polite"><div><span>{importJob ? importJob.status === "queued" ? "Import queued…" : "Reading and saving scoreboard…" : "Reading scoreboard…"}</span><strong>{progress}%</strong></div><span className="progress-track"><span style={{ width: `${progress}%` }} /></span></div>}
-          <button className="parse-button" type="button" onClick={handleParse} disabled={!file || isParsing}><span>{isParsing ? importJob ? "Importing scoreboard" : "Parsing screenshot" : "Parse scoreboard"}</span><span className="button-arrow" aria-hidden="true">→</span></button>
+          <button className="parse-button" type="button" onClick={handleParse} disabled={!file || isParsing}><span>{isParsing ? "Submitting screenshot" : session ? "Queue scoreboard import" : "Parse scoreboard"}</span><span className="button-arrow" aria-hidden="true">→</span></button>
           {!session && <button className="auth-nudge" type="button" onClick={() => setAuthOpen(true)}>Sign in to attach your Supabase identity <span aria-hidden="true">↗</span></button>}
         </div>
       </section>
@@ -595,6 +541,28 @@ export default function Home() {
           ) : (
             <p className="saved-note">{importJob?.status === "completed" && !isParsing ? "The import was saved, but its player scores could not be loaded." : importJob ? "The authenticated import was stored successfully. Loading its saved player scores…" : "The authenticated import was stored successfully; this response only included its summary."}</p>
           )}
+        </section>
+      )}
+
+      {importJob && !savedResult && (
+        <section className="results-section queued-result-section" aria-labelledby="queued-result-title">
+          <div className="results-heading queued-heading">
+            <div>
+              <span className="panel-kicker">Upload accepted</span>
+              <div className="result-title-row">
+                <h2 id="queued-result-title">Node War import queued</h2>
+                <span className="job-status-badge"><span /> {importJob.status}</span>
+              </div>
+              <p>The server is processing this screenshot in the background. You can leave this page or upload another one.</p>
+            </div>
+            <button className="download-button queued-history-button" type="button" onClick={loadSavedNodeWars}>View saved wars <span>→</span></button>
+          </div>
+          <div className="result-stats" aria-label="Queued import details">
+            <span><small>Job ID</small><strong className="job-id">{importJob.job_id}</strong></span>
+            <span><small>Status</small><strong>{importJob.status}</strong></span>
+            <span><small>Submitted</small><strong>{new Date(importJob.submitted_at).toLocaleString()}</strong></span>
+          </div>
+          <p className="saved-note">Completed imports appear under Saved wars. Use Refresh there if this import is still processing.</p>
         </section>
       )}
 
