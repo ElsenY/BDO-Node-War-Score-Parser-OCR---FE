@@ -13,6 +13,7 @@ import {
 import type { Session } from "@supabase/supabase-js";
 import { createClient } from "@/lib/supabase/client";
 import { isSupabaseConfigured } from "@/lib/supabase/config";
+import ThemeToggle from "./theme-toggle";
 import {
   getTableColumns,
   getRowValue,
@@ -486,17 +487,20 @@ export default function Home() {
           <span className="brand-mark" aria-hidden="true"><span>NW</span></span>
           <span className="brand-copy"><strong>Node War Ledger</strong><small>Screenshot parser</small></span>
         </a>
-        <div className="account-actions">
-          {!authReady ? <span className="session-loading">Checking session…</span> : session ? (
-            <div className="signed-in">
-              <span className="avatar">{initials(session.user?.email)}</span>
-              <span className="account-copy"><small>Signed in</small><strong>{session.user?.email || "Supabase user"}</strong></span>
-              <button className="header-button saved-wars-button" type="button" onClick={loadSavedNodeWars}>Saved wars</button>
-              <button className="text-button" type="button" onClick={signOut}>Sign out</button>
-            </div>
-          ) : (
-            <><span className="guest-pill"><span /> Guest mode</span><button className="header-button" type="button" onClick={() => setAuthOpen(true)}>Sign in</button></>
-          )}
+        <div className="header-actions">
+          <ThemeToggle />
+          <div className="account-actions">
+            {!authReady ? <span className="session-loading">Checking session…</span> : session ? (
+              <div className="signed-in">
+                <span className="avatar">{initials(session.user?.email)}</span>
+                <span className="account-copy"><small>Signed in</small><strong>{session.user?.email || "Supabase user"}</strong></span>
+                <button className="header-button saved-wars-button" type="button" onClick={loadSavedNodeWars}>Saved wars</button>
+                <button className="text-button" type="button" onClick={signOut}>Sign out</button>
+              </div>
+            ) : (
+              <><span className="guest-pill"><span /> Guest mode</span><button className="header-button" type="button" onClick={() => setAuthOpen(true)}>Sign in</button></>
+            )}
+          </div>
         </div>
       </header>
 
