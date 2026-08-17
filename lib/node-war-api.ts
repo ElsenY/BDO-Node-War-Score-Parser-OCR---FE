@@ -1,5 +1,5 @@
-import { isSupabaseConfigured } from "@/lib/supabase/config";
-import { createClient } from "@/lib/supabase/server";
+import { backendURL, requestID } from "@/lib/backend-api";
+import { resolveBackendSession } from "@/lib/backend-auth";
 
 function problem(status: number, error: string, requestId: string) {
   return Response.json(
@@ -15,27 +15,29 @@ function problem(status: number, error: string, requestId: string) {
 }
 
 export async function proxyNodeWarGet(request: Request, resourcePath = "") {
-  const requestId = request.headers.get("x-request-id") || crypto.randomUUID();
-  if (!isSupabaseConfigured()) {
+  const requestId = requestID(request);
+  const resolution = await resolveBackendSession(request);
+  if (resolution.status === "invalid") return resolution.response;
+  if (resolution.status === "guest") {
     return problem(401, "sign in is required to read saved Node Wars", requestId);
   }
+  const { session } = resolution;
 
-  const supabase = await createClient();
-  const { data: claimsData, error: claimsError } = await supabase.auth.getClaims();
-  if (claimsError || !claimsData?.claims) {
-    return problem(401, "the access token is invalid or expired", requestId);
-  }
-  const { data: { session } } = await supabase.auth.getSession();
-  if (!session?.access_token) {
-    return problem(401, "the access token is invalid or expired", requestId);
-  }
-
-  const apiBase = (process.env.NODEWAR_API_URL || "http://127.0.0.1:8081").replace(/\/$/, "");
   const suffix = resourcePath ? `/${resourcePath}` : "";
+  const incomingURL = new URL(request.url);
+  const query = new URLSearchParams();
+  if (resourcePath === "jobs" && incomingURL.searchParams.has("limit")) {
+    const limit = Number(incomingURL.searchParams.get("limit"));
+    if (!Number.isInteger(limit) || limit < 1 || limit > 100) {
+      return problem(400, "limit must be an integer between 1 and 100", requestId);
+    }
+    query.set("limit", String(limit));
+  }
+  const queryString = query.size ? `?${query}` : "";
   try {
-    const upstream = await fetch(`${apiBase}/v1/node-wars${suffix}`, {
+    const upstream = await fetch(backendURL(`/v1/node-wars${suffix}${queryString}`), {
       headers: {
-        Authorization: `Bearer ${session.access_token}`,
+        Authorization: `Bearer ${session.accessToken}`,
         "X-Request-ID": requestId,
       },
       cache: "no-store",
