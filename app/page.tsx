@@ -10,14 +10,12 @@ import {
   useRef,
   useState,
 } from "react";
-import type { Session } from "@supabase/supabase-js";
-import { createClient } from "@/lib/supabase/client";
-import { isSupabaseConfigured } from "@/lib/supabase/config";
 import ThemeToggle from "./theme-toggle";
 import {
   getTableColumns,
   getRowValue,
   isImportJob,
+  isImportJobBatch,
   isNodeWarList,
   isParseResult,
   isSavedNodeWarResult,
@@ -31,6 +29,7 @@ import {
   type SavedNodeWarScores,
 } from "@/lib/parser-result";
 type AuthMode = "sign-in" | "sign-up";
+type FrontendSession = { username: string };
 
 const MAX_FILE_BYTES = 15 * 1024 * 1024;
 const SUPPORTED_IMAGE_TYPES = new Set([
@@ -49,14 +48,12 @@ const PREVIEWABLE_IMAGE_TYPES = new Set([
   "image/x-ms-bmp",
 ]);
 const SUPPORTED_IMAGE_EXTENSION = /\.(png|jpe?g|webp|bmp|tiff?)$/i;
-const authIsConfigured = isSupabaseConfigured();
-
 function formatBytes(bytes: number) {
   return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
 }
 
-function initials(email?: string) {
-  return (email?.slice(0, 2) || "NW").toUpperCase();
+function initials(username?: string) {
+  return (username?.slice(0, 2) || "NW").toUpperCase();
 }
 
 function getClipboardImage(clipboardData: DataTransfer) {
@@ -83,8 +80,7 @@ function apiError(payload: Record<string, unknown>, response: Response, fallback
 export default function Home() {
   const inputRef = useRef<HTMLInputElement>(null);
   const parseAbortRef = useRef<AbortController | null>(null);
-  const [supabase] = useState(() => authIsConfigured ? createClient() : null);
-  const [file, setFile] = useState<File | null>(null);
+  const [files, setFiles] = useState<File[]>([]);
   const [fileWasPasted, setFileWasPasted] = useState(false);
   const [previewUrl, setPreviewUrl] = useState("");
   const [fileError, setFileError] = useState("");
@@ -95,22 +91,27 @@ export default function Home() {
   const [result, setResult] = useState<ParseResult | null>(null);
   const [savedResult, setSavedResult] = useState<SavedNodeWarResult | null>(null);
   const [savedScores, setSavedScores] = useState<SavedNodeWarScores | null>(null);
-  const [importJob, setImportJob] = useState<ImportJob | null>(null);
+  const [acceptedJobs, setAcceptedJobs] = useState<ImportJob[]>([]);
   const [nodeWarList, setNodeWarList] = useState<NodeWarList | null>(null);
+  const [jobList, setJobList] = useState<ImportJob[] | null>(null);
+  const [historyTab, setHistoryTab] = useState<"jobs" | "wars">("wars");
   const [historyOpen, setHistoryOpen] = useState(false);
   const [historyLoading, setHistoryLoading] = useState(false);
   const [historyError, setHistoryError] = useState("");
   const [openingNodeWarId, setOpeningNodeWarId] = useState("");
   const [csvUrl, setCsvUrl] = useState("");
-  const [session, setSession] = useState<Session | null>(null);
-  const [authReady, setAuthReady] = useState(!authIsConfigured);
+  const [session, setSession] = useState<FrontendSession | null>(null);
+  const [authReady, setAuthReady] = useState(false);
   const [authOpen, setAuthOpen] = useState(false);
   const [authMode, setAuthMode] = useState<AuthMode>("sign-in");
   const [email, setEmail] = useState("");
+  const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [authError, setAuthError] = useState("");
   const [authMessage, setAuthMessage] = useState("");
   const [authBusy, setAuthBusy] = useState(false);
+  const file = files[0] || null;
+  const importJob = acceptedJobs[0] || null;
   const tableColumns = result ? getTableColumns(result.columns) : [];
   const savedTableColumns = savedScores ? getTableColumns(SAVED_PLAYER_COLUMNS) : [];
 
@@ -119,29 +120,23 @@ export default function Home() {
   }, []);
 
   useEffect(() => {
-    if (!supabase) return;
-
     let active = true;
-    void supabase.auth.getSession().then(({ data }) => {
-      if (active) {
-        setSession(data.session);
-        setAuthReady(true);
-      }
-    });
-    const { data: { subscription } } = supabase.auth.onAuthStateChange(
-      (_event, nextSession) => {
-        if (active) {
-          setSession(nextSession);
-          setAuthReady(true);
-        }
-      },
-    );
+    void fetch("/api/auth/session", { credentials: "same-origin", cache: "no-store" })
+      .then((response) => response.json())
+      .then((payload: { authenticated?: boolean; username?: string }) => {
+        if (active) setSession(payload.authenticated && payload.username ? { username: payload.username } : null);
+      })
+      .catch(() => {
+        if (active) setSession(null);
+      })
+      .finally(() => {
+        if (active) setAuthReady(true);
+      });
 
     return () => {
       active = false;
-      subscription.unsubscribe();
     };
-  }, [supabase]);
+  }, []);
 
   useEffect(() => {
     if (!authOpen && !historyOpen) return;
@@ -162,29 +157,38 @@ export default function Home() {
     };
   }, [previewUrl, csvUrl]);
 
-  const chooseFile = useCallback((candidate?: File, wasPasted = false) => {
+  const chooseFiles = useCallback((candidates: File[], wasPasted = false) => {
     setFileError("");
     setParseError("");
     setResult(null);
     setSavedResult(null);
     setSavedScores(null);
-    setImportJob(null);
+    setAcceptedJobs([]);
     if (csvUrl) URL.revokeObjectURL(csvUrl);
     setCsvUrl("");
-    if (!candidate) return;
-    if (!SUPPORTED_IMAGE_TYPES.has(candidate.type) && !SUPPORTED_IMAGE_EXTENSION.test(candidate.name)) {
+    if (!candidates.length) return;
+    const nextFiles = wasPasted && session ? [...files, ...candidates] : candidates;
+    if (!session && nextFiles.length > 1) {
+      setFileError("Sign in to upload multiple screenshots at once.");
+      return;
+    }
+    if (nextFiles.length > 10) {
+      setFileError("Choose no more than 10 screenshots per batch.");
+      return;
+    }
+    if (nextFiles.some((candidate) => !SUPPORTED_IMAGE_TYPES.has(candidate.type) && !SUPPORTED_IMAGE_EXTENSION.test(candidate.name))) {
       setFileError("Choose a PNG, JPEG, WebP, BMP, or TIFF screenshot.");
       return;
     }
-    if (candidate.size > MAX_FILE_BYTES) {
-      setFileError("That image is larger than the 15 MB limit.");
+    if (nextFiles.some((candidate) => candidate.size > MAX_FILE_BYTES) || nextFiles.reduce((total, candidate) => total + candidate.size, 0) > MAX_FILE_BYTES) {
+      setFileError("The selected images exceed the combined 15 MB limit.");
       return;
     }
     if (previewUrl) URL.revokeObjectURL(previewUrl);
-    setFile(candidate);
+    setFiles(nextFiles);
     setFileWasPasted(wasPasted);
-    setPreviewUrl(URL.createObjectURL(candidate));
-  }, [csvUrl, previewUrl]);
+    setPreviewUrl(URL.createObjectURL(nextFiles[0]));
+  }, [csvUrl, files, previewUrl, session]);
 
   useEffect(() => {
     const onPaste = (event: globalThis.ClipboardEvent) => {
@@ -199,21 +203,21 @@ export default function Home() {
       const pastedImage = event.clipboardData ? getClipboardImage(event.clipboardData) : undefined;
       if (!pastedImage) return;
       event.preventDefault();
-      chooseFile(pastedImage, true);
+      chooseFiles([pastedImage], true);
     };
     document.addEventListener("paste", onPaste);
     return () => document.removeEventListener("paste", onPaste);
-  }, [authOpen, chooseFile, historyOpen, isParsing]);
+  }, [authOpen, chooseFiles, historyOpen, isParsing]);
 
   const onFileChange = (event: ChangeEvent<HTMLInputElement>) => {
-    chooseFile(event.target.files?.[0]);
+    chooseFiles(Array.from(event.target.files || []));
     event.target.value = "";
   };
 
   const onDrop = (event: DragEvent<HTMLDivElement>) => {
     event.preventDefault();
     setIsDragging(false);
-    chooseFile(event.dataTransfer.files?.[0]);
+    chooseFiles(Array.from(event.dataTransfer.files));
   };
 
   const onDropzoneKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
@@ -227,16 +231,25 @@ export default function Home() {
     parseAbortRef.current?.abort();
     if (previewUrl) URL.revokeObjectURL(previewUrl);
     if (csvUrl) URL.revokeObjectURL(csvUrl);
-    setFile(null);
+    setFiles([]);
     setFileWasPasted(false);
     setPreviewUrl("");
     setCsvUrl("");
     setResult(null);
     setSavedResult(null);
     setSavedScores(null);
-    setImportJob(null);
+    setAcceptedJobs([]);
     setFileError("");
     setParseError("");
+  };
+
+  const removeFileAt = (index: number) => {
+    const nextFiles = files.filter((_, fileIndex) => fileIndex !== index);
+    if (previewUrl) URL.revokeObjectURL(previewUrl);
+    setFiles(nextFiles);
+    setPreviewUrl(nextFiles[0] ? URL.createObjectURL(nextFiles[0]) : "");
+    setFileWasPasted(false);
+    setFileError("");
   };
 
   const handleParse = async () => {
@@ -249,7 +262,7 @@ export default function Home() {
     setResult(null);
     setSavedResult(null);
     setSavedScores(null);
-    setImportJob(null);
+    setAcceptedJobs([]);
     if (csvUrl) URL.revokeObjectURL(csvUrl);
     setCsvUrl("");
     const progressTimer = window.setInterval(() => {
@@ -258,7 +271,11 @@ export default function Home() {
 
     try {
       const formData = new FormData();
-      formData.append("image", file);
+      if (session && files.length > 1) {
+        files.forEach((selectedFile) => formData.append("images", selectedFile));
+      } else {
+        formData.append("image", file);
+      }
       const response = await fetch("/api/parse", {
         method: "POST",
         credentials: "same-origin",
@@ -284,7 +301,12 @@ export default function Home() {
         : isImportJob(payload.data)
           ? payload.data
           : null;
-      if (!parsed && !saved && !acceptedJob) {
+      const acceptedBatch = isImportJobBatch(payload)
+        ? payload
+        : isImportJobBatch(payload.data)
+          ? payload.data
+          : null;
+      if (!parsed && !saved && !acceptedJob && !acceptedBatch) {
         throw new Error("The parser returned an unexpected response format.");
       }
       if (parsed) {
@@ -301,7 +323,9 @@ export default function Home() {
         setSavedResult(saved);
         setResult(null);
       } else if (acceptedJob) {
-        setImportJob(acceptedJob);
+        setAcceptedJobs([acceptedJob]);
+      } else if (acceptedBatch) {
+        setAcceptedJobs(acceptedBatch.jobs);
       }
       setProgress(100);
     } catch (error) {
@@ -322,35 +346,28 @@ export default function Home() {
     event.preventDefault();
     setAuthError("");
     setAuthMessage("");
-    if (!supabase) {
-      setAuthError("Supabase is not configured yet. Add the project URL and public key to your environment.");
-      return;
-    }
     setAuthBusy(true);
     try {
-      if (authMode === "sign-in") {
-        const { data, error } = await supabase.auth.signInWithPassword({ email, password });
-        if (error) throw error;
-        setSession(data.session);
+      const response = await fetch(authMode === "sign-in" ? "/api/auth/login" : "/api/auth/register", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(authMode === "sign-in"
+          ? { username, password }
+          : { email, username, password }),
+      });
+      const payload = await response.json().catch(() => ({})) as Record<string, unknown>;
+      if (!response.ok) throw apiError(payload, response, "Authentication failed.");
+      if (payload.authenticated === true) {
+        setSession({ username });
         setAuthOpen(false);
         setPassword("");
-      } else {
-        const { data, error } = await supabase.auth.signUp({
-          email,
-          password,
-          options: {
-            emailRedirectTo: `${window.location.origin}/auth/callback`,
-          },
-        });
-        if (error) throw error;
-        if (data.session) {
-          setSession(data.session);
-          setAuthOpen(false);
-        } else {
-          setAuthMessage("Check your inbox to confirm your email, then sign in.");
-          setAuthMode("sign-in");
-        }
+      } else if (response.status === 202 && payload.status === "email_confirmation_required") {
+        setAuthMessage("Check your inbox to confirm your email, then sign in with your username.");
+        setAuthMode("sign-in");
         setPassword("");
+      } else {
+        throw new Error("The authentication service returned an unexpected response.");
       }
     } catch (error) {
       setAuthError(error instanceof Error ? error.message : "Authentication failed.");
@@ -360,6 +377,7 @@ export default function Home() {
   };
 
   const loadSavedNodeWars = async () => {
+    setHistoryTab("wars");
     setHistoryOpen(true);
     setHistoryLoading(true);
     setHistoryError("");
@@ -379,6 +397,27 @@ export default function Home() {
     }
   };
 
+  const loadImportJobs = async () => {
+    setHistoryTab("jobs");
+    setHistoryOpen(true);
+    setHistoryLoading(true);
+    setHistoryError("");
+    try {
+      const response = await fetch("/api/node-wars/jobs?limit=50", {
+        credentials: "same-origin",
+        cache: "no-store",
+      });
+      const payload = (await response.json().catch(() => ({}))) as Record<string, unknown>;
+      if (!response.ok) throw apiError(payload, response, "Processing jobs could not be loaded.");
+      if (!isImportJobBatch(payload)) throw new Error("The processing job list returned an unexpected response format.");
+      setJobList(payload.jobs);
+    } catch (error) {
+      setHistoryError(error instanceof Error ? error.message : "Processing jobs could not be loaded.");
+    } finally {
+      setHistoryLoading(false);
+    }
+  };
+
   const openSavedNodeWar = async (nodeWarId: string) => {
     setOpeningNodeWarId(nodeWarId);
     setHistoryError("");
@@ -393,7 +432,7 @@ export default function Home() {
 
       if (csvUrl) URL.revokeObjectURL(csvUrl);
       setResult(null);
-      setImportJob(null);
+      setAcceptedJobs([]);
       setSavedScores(payload);
       setSavedResult({
         id: payload.id,
@@ -415,12 +454,13 @@ export default function Home() {
   };
 
   const signOut = async () => {
-    if (!supabase) return;
-    const { error } = await supabase.auth.signOut();
-    if (!error) {
+    try {
+      await fetch("/api/auth/logout", { method: "POST", credentials: "same-origin" });
+    } finally {
       setSession(null);
       setHistoryOpen(false);
       setNodeWarList(null);
+      setJobList(null);
     }
   };
 
@@ -438,9 +478,9 @@ export default function Home() {
           <div className="account-actions">
             {!authReady ? <span className="session-loading">Checking session…</span> : session ? (
               <div className="signed-in">
-                <span className="avatar">{initials(session.user?.email)}</span>
-                <span className="account-copy"><small>Signed in</small><strong>{session.user?.email || "Supabase user"}</strong></span>
-                <button className="header-button saved-wars-button" type="button" onClick={loadSavedNodeWars}>Saved wars</button>
+                <span className="avatar">{initials(session.username)}</span>
+                <span className="account-copy"><small>Signed in</small><strong>{session.username}</strong></span>
+                <button className="header-button saved-wars-button" type="button" onClick={loadImportJobs}>Account activity</button>
                 <button className="text-button" type="button" onClick={signOut}>Sign out</button>
               </div>
             ) : (
@@ -464,12 +504,12 @@ export default function Home() {
             <div><span className="panel-kicker">New parse</span><h2>Upload result screen</h2></div>
             <span className={`mode-badge ${session ? "authenticated" : ""}`}><span /> {session ? "Authenticated" : "Anonymous"}</span>
           </div>
-          <input ref={inputRef} className="visually-hidden" type="file" accept="image/png,image/jpeg,image/webp,image/bmp,image/tiff,.bmp,.tif,.tiff" onChange={onFileChange} />
+          <input ref={inputRef} className="visually-hidden" type="file" multiple={!!session} accept="image/png,image/jpeg,image/webp,image/bmp,image/tiff,.bmp,.tif,.tiff" onChange={onFileChange} />
           {!file ? (
             <div className={`dropzone ${isDragging ? "dragging" : ""}`} role="button" tabIndex={0} aria-label="Upload or paste a Node War screenshot" onClick={() => inputRef.current?.click()} onKeyDown={onDropzoneKeyDown} onDragEnter={(event) => { event.preventDefault(); setIsDragging(true); }} onDragOver={(event) => event.preventDefault()} onDragLeave={() => setIsDragging(false)} onDrop={onDrop}>
               <span className="upload-icon" aria-hidden="true"><span>↑</span></span>
-              <h3>Drop or paste your screenshot</h3><p><strong>Browse your files</strong> or press <kbd>Ctrl/⌘ V</kbd></p>
-              <span className="file-rules">PNG, JPG, WebP, BMP, or TIFF · up to 15 MB · minimum 960 × 540</span>
+              <h3>Drop or paste your {session ? "screenshots" : "screenshot"}</h3><p><strong>Browse your files</strong> or press <kbd>Ctrl/⌘ V</kbd></p>
+              <span className="file-rules">PNG, JPG, WebP, BMP, or TIFF · {session ? "up to 10 files" : "one file"} · 15 MB combined</span>
             </div>
           ) : (
             <div className="file-preview">
@@ -480,16 +520,17 @@ export default function Home() {
                 <div className="file-preview-placeholder" aria-hidden="true"><span>TIFF</span><small>Preview unavailable</small></div>
               )}
               <div className="file-overlay">
-                <div className="file-info"><span className="file-status" aria-hidden="true">✓</span><span><strong>{file.name || "Pasted screenshot"}</strong><small>{formatBytes(file.size)} · {fileWasPasted ? "Pasted from clipboard" : "Ready to parse"}</small></span></div>
-                <button type="button" onClick={removeFile} aria-label="Remove selected screenshot">×</button>
+                <div className="file-info"><span className="file-status" aria-hidden="true">✓</span><span><strong>{file.name || "Pasted screenshot"}</strong><small>{formatBytes(files.reduce((total, selectedFile) => total + selectedFile.size, 0))} total · {files.length > 1 ? `${files.length} screenshots selected` : fileWasPasted ? "Pasted from clipboard" : "Ready to parse"}</small></span></div>
+                <button type="button" onClick={removeFile} aria-label="Clear selected screenshots">×</button>
               </div>
             </div>
           )}
+          {files.length > 1 && <div className="batch-file-list" aria-label="Selected screenshots">{files.slice(1).map((selectedFile, index) => <span key={`${selectedFile.name}-${selectedFile.lastModified}-${index}`}><span><strong>{selectedFile.name}</strong><small>{formatBytes(selectedFile.size)}</small></span><button type="button" onClick={() => removeFileAt(index + 1)} aria-label={`Remove ${selectedFile.name}`}>×</button></span>)}</div>}
           {fileError && <p className="inline-error" role="alert">{fileError}</p>}
           {parseError && <p className="inline-error" role="alert">{parseError}</p>}
           {isParsing && <div className="parse-progress" role="status" aria-live="polite"><div><span>{importJob ? importJob.status === "queued" ? "Import queued…" : "Reading and saving scoreboard…" : "Reading scoreboard…"}</span><strong>{progress}%</strong></div><span className="progress-track"><span style={{ width: `${progress}%` }} /></span></div>}
-          <button className="parse-button" type="button" onClick={handleParse} disabled={!file || isParsing}><span>{isParsing ? "Submitting screenshot" : session ? "Queue scoreboard import" : "Parse scoreboard"}</span><span className="button-arrow" aria-hidden="true">→</span></button>
-          {!session && <button className="auth-nudge" type="button" onClick={() => setAuthOpen(true)}>Sign in to attach your Supabase identity <span aria-hidden="true">↗</span></button>}
+          <button className="parse-button" type="button" onClick={handleParse} disabled={!file || isParsing}><span>{isParsing ? "Submitting screenshot" : session ? `Queue ${files.length > 1 ? `${files.length} scoreboard imports` : "scoreboard import"}` : "Parse scoreboard"}</span><span className="button-arrow" aria-hidden="true">→</span></button>
+          {!session && <button className="auth-nudge" type="button" onClick={() => setAuthOpen(true)}>Sign in to save imports to your account <span aria-hidden="true">↗</span></button>}
         </div>
       </section>
 
@@ -550,19 +591,15 @@ export default function Home() {
             <div>
               <span className="panel-kicker">Upload accepted</span>
               <div className="result-title-row">
-                <h2 id="queued-result-title">Node War import queued</h2>
-                <span className="job-status-badge"><span /> {importJob.status}</span>
+                <h2 id="queued-result-title">{acceptedJobs.length} Node War {acceptedJobs.length === 1 ? "import" : "imports"} queued</h2>
+                <span className="job-status-badge"><span /> accepted</span>
               </div>
               <p>The server is processing this screenshot in the background. You can leave this page or upload another one.</p>
             </div>
-            <button className="download-button queued-history-button" type="button" onClick={loadSavedNodeWars}>View saved wars <span>→</span></button>
+            <button className="download-button queued-history-button" type="button" onClick={loadImportJobs}>View processing jobs <span>→</span></button>
           </div>
-          <div className="result-stats" aria-label="Queued import details">
-            <span><small>Job ID</small><strong className="job-id">{importJob.job_id}</strong></span>
-            <span><small>Status</small><strong>{importJob.status}</strong></span>
-            <span><small>Submitted</small><strong>{new Date(importJob.submitted_at).toLocaleString()}</strong></span>
-          </div>
-          <p className="saved-note">Completed imports appear under Saved wars. Use Refresh there if this import is still processing.</p>
+          <div className="queued-jobs-list" aria-label="Queued import details">{acceptedJobs.map((job) => <span key={job.job_id}><span><small>{job.original_filename}</small><strong className="job-id">{job.job_id}</strong></span><span className="job-status-badge"><span /> {job.status}</span></span>)}</div>
+          <p className="saved-note">Track these imports under Account activity. Completed jobs link to their saved scoreboards.</p>
         </section>
       )}
 
@@ -617,14 +654,15 @@ export default function Home() {
             <button className="modal-close" type="button" onClick={() => setAuthOpen(false)} aria-label="Close sign in">×</button>
             <span className="modal-mark" aria-hidden="true">NW</span><span className="panel-kicker">Optional account</span>
             <h2 id="auth-title">{authMode === "sign-in" ? "Welcome back" : "Create your account"}</h2>
-            <p>Your session is cookie-backed. The server forwards your verified token only when calling the parser, and guest mode remains available.</p>
+            <p>Your backend session is stored in secure HTTP-only cookies and refreshed automatically. Guest parsing remains available without an account.</p>
             <div className="auth-tabs" role="tablist" aria-label="Authentication mode">
-              <button type="button" role="tab" aria-selected={authMode === "sign-in"} onClick={() => { setAuthMode("sign-in"); setAuthError(""); }}>Sign in</button>
-              <button type="button" role="tab" aria-selected={authMode === "sign-up"} onClick={() => { setAuthMode("sign-up"); setAuthError(""); }}>Create account</button>
+              <button type="button" role="tab" aria-selected={authMode === "sign-in"} onClick={() => { setAuthMode("sign-in"); setAuthError(""); setAuthMessage(""); }}>Sign in</button>
+              <button type="button" role="tab" aria-selected={authMode === "sign-up"} onClick={() => { setAuthMode("sign-up"); setAuthError(""); setAuthMessage(""); }}>Create account</button>
             </div>
             <form onSubmit={handleAuth}>
-              <label>Email address<input type="email" value={email} onChange={(event) => setEmail(event.target.value)} autoComplete="email" placeholder="you@guild.com" required /></label>
-              <label>Password<input type="password" value={password} onChange={(event) => setPassword(event.target.value)} autoComplete={authMode === "sign-in" ? "current-password" : "new-password"} placeholder="At least 6 characters" minLength={6} required /></label>
+              {authMode === "sign-up" && <label>Email address<input type="email" value={email} onChange={(event) => setEmail(event.target.value)} autoComplete="email" placeholder="you@guild.com" required /></label>}
+              <label>Username<input type="text" value={username} onChange={(event) => setUsername(event.target.value)} autoComplete="username" placeholder="PlayerOne" pattern="[A-Za-z0-9_]{3,30}" title="3–30 letters, numbers, or underscores" required /></label>
+              <label>Password<input type="password" value={password} onChange={(event) => setPassword(event.target.value)} autoComplete={authMode === "sign-in" ? "current-password" : "new-password"} placeholder={authMode === "sign-up" ? "At least 8 characters" : "Your password"} minLength={authMode === "sign-up" ? 8 : 1} required /></label>
               {authError && <p className="inline-error" role="alert">{authError}</p>}{authMessage && <p className="inline-success" role="status">{authMessage}</p>}
               <button className="auth-submit" type="submit" disabled={authBusy}>{authBusy ? "Please wait…" : authMode === "sign-in" ? "Sign in securely" : "Create account"}</button>
             </form>
@@ -636,13 +674,25 @@ export default function Home() {
       {historyOpen && (
         <div className="modal-backdrop" role="presentation" onMouseDown={(event) => { if (event.currentTarget === event.target) setHistoryOpen(false); }}>
           <section className="history-modal" role="dialog" aria-modal="true" aria-labelledby="history-title">
-            <button className="modal-close" type="button" onClick={() => setHistoryOpen(false)} aria-label="Close saved Node Wars">×</button>
+            <button className="modal-close" type="button" onClick={() => setHistoryOpen(false)} aria-label="Close account activity">×</button>
             <div className="history-heading">
-              <div><span className="panel-kicker">Account archive</span><h2 id="history-title">Saved Node Wars</h2><p>{nodeWarList ? `${nodeWarList.count} saved ${nodeWarList.count === 1 ? "war" : "wars"}` : "Your imported scoreboards"}</p></div>
-              <button className="refresh-history" type="button" onClick={loadSavedNodeWars} disabled={historyLoading}>Refresh</button>
+              <div><span className="panel-kicker">Your account</span><h2 id="history-title">Account activity</h2><p>{historyTab === "jobs" ? "Recent image-processing jobs" : "Completed Node War scoreboards"}</p></div>
+              <button className="refresh-history" type="button" onClick={historyTab === "jobs" ? loadImportJobs : loadSavedNodeWars} disabled={historyLoading}>Refresh</button>
             </div>
+            <div className="history-tabs" role="tablist" aria-label="Account activity view"><button type="button" role="tab" aria-selected={historyTab === "jobs"} onClick={loadImportJobs}>Processing jobs</button><button type="button" role="tab" aria-selected={historyTab === "wars"} onClick={loadSavedNodeWars}>Saved wars</button></div>
             {historyError && <p className="inline-error" role="alert">{historyError}</p>}
-            {historyLoading && !nodeWarList ? <div className="history-loading" role="status">Loading saved Node Wars…</div> : nodeWarList?.node_wars.length ? (
+            {historyTab === "jobs" ? historyLoading && !jobList ? <div className="history-loading" role="status">Loading processing jobs…</div> : jobList?.length ? (
+              <div className="history-list job-history-list">
+                {jobList.map((job) => (
+                  <button className="history-item job-history-item" type="button" key={job.job_id} onClick={() => job.result?.id && openSavedNodeWar(job.result.id)} disabled={!job.result?.id || !!openingNodeWarId}>
+                    <span className="history-date"><small>Submitted</small><strong>{new Date(job.submitted_at).toLocaleDateString()}</strong></span>
+                    <span className={`job-status-badge job-${job.status}`}><span /> {job.status}</span>
+                    <span className="history-meta"><strong>{job.original_filename}</strong><small>{job.error?.message || `Updated ${new Date(job.updated_at || job.submitted_at).toLocaleString()}`}</small></span>
+                    <span className="history-arrow" aria-hidden="true">{job.result?.id ? "→" : ""}</span>
+                  </button>
+                ))}
+              </div>
+            ) : !historyLoading && !historyError ? <div className="history-empty"><strong>No processing jobs yet</strong><p>Queue an authenticated scoreboard import and it will appear here.</p></div> : null : historyLoading && !nodeWarList ? <div className="history-loading" role="status">Loading saved Node Wars…</div> : nodeWarList?.node_wars.length ? (
               <div className="history-list">
                 {nodeWarList.node_wars.map((nodeWar) => (
                   <button className="history-item" type="button" key={nodeWar.id} onClick={() => openSavedNodeWar(nodeWar.id)} disabled={!!openingNodeWarId}>

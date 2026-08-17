@@ -40,16 +40,23 @@ export type ImportJobStatus = "queued" | "processing" | "completed" | "failed";
 
 export type ImportJob = {
   job_id: string;
+  original_filename: string;
   status: ImportJobStatus;
   status_url?: string;
   submitted_at: string;
   started_at?: string;
   finished_at?: string;
+  updated_at?: string;
   result?: SavedNodeWarResult;
   error?: {
     code: string;
     message: string;
   };
+};
+
+export type ImportJobBatch = {
+  jobs: ImportJob[];
+  count: number;
 };
 
 export type SavedNodeWarPlayer = Record<string, CellValue> & {
@@ -186,8 +193,17 @@ export function isImportJob(value: unknown): value is ImportJob {
   if (!value || typeof value !== "object") return false;
   const candidate = value as Partial<ImportJob>;
   return typeof candidate.job_id === "string"
+    && typeof candidate.original_filename === "string"
     && ["queued", "processing", "completed", "failed"].includes(String(candidate.status))
     && typeof candidate.submitted_at === "string";
+}
+
+export function isImportJobBatch(value: unknown): value is ImportJobBatch {
+  if (!value || typeof value !== "object") return false;
+  const candidate = value as Partial<ImportJobBatch>;
+  return Array.isArray(candidate.jobs)
+    && typeof candidate.count === "number"
+    && candidate.jobs.every(isImportJob);
 }
 
 export function isSavedNodeWarScores(value: unknown): value is SavedNodeWarScores {
